@@ -34,8 +34,9 @@ export default async function OverviewPage({
 
   const memberStats = members.map((m) => {
     const made = sessions.filter((s) => s.madeById === m.id).length
+    const cupsMade = sessions.filter((s) => s.madeById === m.id).reduce((sum, s) => sum + s.drinks.length, 0)
     const drank = sessions.filter((s) => s.drinks.some((d) => d.memberId === m.id)).length
-    return { ...m, made, drank, debt: drank - made }
+    return { ...m, made, drank, debt: drank - cupsMade }
   }).sort((a, b) => b.debt - a.debt)
 
   const maxMade = Math.max(...memberStats.map((m) => m.made), 1)
