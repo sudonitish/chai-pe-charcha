@@ -1,9 +1,10 @@
-import { ChevronLeft, ChevronRight, Trophy } from "lucide-react"
+import { ChevronLeft, ChevronRight, Trophy, CalendarSearch } from "lucide-react"
 import { getSession } from "@/lib/session"
 import { prisma } from "@/lib/prisma"
 import { getBaseUrl } from "@/lib/baseUrl"
 import { TEA_DATA_TAG } from "@/lib/cacheTags"
 import { avatarColor } from "@/app/components/ui/avatarColor"
+import type { MemberHistory } from "@/lib/memberHistory"
 import { CalendarHeatmap } from "@/app/components/ui/CalendarHeatmap"
 import { FadeIn } from "@/app/components/ui/FadeIn"
 import { BottomNav } from "@/app/components/ui/BottomNav"
@@ -11,7 +12,7 @@ import { BottomNav } from "@/app/components/ui/BottomNav"
 export default async function OverviewPage({
   searchParams,
 }: {
-  searchParams: Promise<{ month?: string; year?: string }>
+  searchParams: Promise<{ month?: string; year?: string; member?: string }>
 }) {
   const params = await searchParams
   const now = new Date()
@@ -23,7 +24,7 @@ export default async function OverviewPage({
     maker: { id: string; name: string }; logger: { id: string; name: string }
     drinks: { memberId: string; member: { name: string } }[]
   }
-  type OverviewMember = { id: string; name: string; role: string }
+  type OverviewMember = { id: string; name: string; role: string; totalDebt: number; monthAdjustment: number }
 
   const baseUrl = await getBaseUrl()
   const dataRes = await fetch(`${baseUrl}/api/data/overview?year=${year}&month=${month}`, {
@@ -36,8 +37,9 @@ export default async function OverviewPage({
     const made = sessions.filter((s) => s.madeById === m.id).length
     const cupsMade = sessions.filter((s) => s.madeById === m.id).reduce((sum, s) => sum + s.drinks.length, 0)
     const drank = sessions.filter((s) => s.drinks.some((d) => d.memberId === m.id)).length
-    return { ...m, made, drank, debt: drank - cupsMade }
-  }).sort((a, b) => b.debt - a.debt)
+    const monthDebt = drank - cupsMade + m.monthAdjustment
+    return { ...m, made, drank, monthDebt }
+  }).sort((a, b) => b.totalDebt - a.totalDebt)
 
   const maxMade = Math.max(...memberStats.map((m) => m.made), 1)
   const topMaker = memberStats.slice().sort((a, b) => b.made - a.made)[0]
@@ -52,6 +54,22 @@ export default async function OverviewPage({
 
   const session = await getSession()
   const me = session ? await prisma.member.findUnique({ where: { id: session.memberId } }) : null
+
+  // Optional per-member focus for the calendar. Cached like every other data
+  // fetch (force-cache + TEA_DATA_TAG), so the existing invalidation covers it.
+  const focusMember = members.find((m) => m.id === params.member) ?? null
+  let focusHistory: MemberHistory | null = null
+  let focusError: string | null = null
+  if (focusMember) {
+    const histRes = await fetch(
+      `${baseUrl}/api/data/member-history?memberId=${encodeURIComponent(focusMember.id)}&year=${year}&month=${month}`,
+      { cache: "force-cache", next: { tags: [TEA_DATA_TAG] } }
+    )
+    if (histRes.ok) focusHistory = await histRes.json()
+    else focusError = histRes.status === 429 ? "Too many requests, wait a minute" : "Could not load history"
+  }
+  const resetHref = `/overview?month=${month}&year=${year}#calendar`
+
   const meRing = me
     ? (() => { const [bg, fg] = avatarColor(me.name); return { initials: me.name.slice(0, 2).toUpperCase(), bg, fg } })()
     : null
@@ -106,8 +124,8 @@ export default async function OverviewPage({
         {/* Member breakdown */}
         <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: "var(--muted)" }}>Member breakdown</p>
         <div className="card rounded-2xl overflow-hidden mb-5">
-          <div className="grid grid-cols-[1fr_44px_44px_60px] px-4 py-2.5" style={{ background: "var(--muted-bg)" }}>
-            {["Member", "Made", "Drank", "Debt"].map((h, i) => (
+          <div className="grid grid-cols-[1fr_38px_42px_46px_50px_36px] px-4 py-2.5" style={{ background: "var(--muted-bg)" }}>
+            {["Member", "Made", "Drank", "Month", "Total", ""].map((h, i) => (
               <p key={h} className={`text-[10px] font-semibold uppercase tracking-wide ${i > 0 ? "text-center" : ""}`} style={{ color: "var(--muted)" }}>{h}</p>
             ))}
           </div>
@@ -117,7 +135,7 @@ export default async function OverviewPage({
             const [bg, fg] = avatarColor(m.name)
             const barW = Math.round((m.made / maxMade) * 100)
             return (
-              <div key={m.id} className="grid grid-cols-[1fr_44px_44px_60px] items-center px-4 py-3" style={{ borderTop: i > 0 ? "1px solid var(--border)" : "none" }}>
+              <div key={m.id} className="grid grid-cols-[1fr_38px_42px_46px_50px_36px] items-center px-4 py-3" style={{ borderTop: i > 0 ? "1px solid var(--border)" : "none" }}>
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0" style={{ background: bg, color: fg }}>
                     {m.name.slice(0, 2).toUpperCase()}
@@ -140,16 +158,29 @@ export default async function OverviewPage({
                 </div>
                 <p className="text-sm font-medium tabular text-center" style={{ color: "var(--ink)" }}>{m.made}</p>
                 <p className="text-sm font-medium tabular text-center" style={{ color: "var(--ink)" }}>{m.drank}</p>
-                <p className="text-sm font-bold tabular text-center" style={{ color: m.debt > 0 ? "var(--danger)" : m.debt < 0 ? "var(--success-dark)" : "var(--muted)" }}>
-                  {m.debt > 0 ? `+${m.debt}` : m.debt === 0 ? "—" : m.debt}
-                </p>
+                {[m.monthDebt, m.totalDebt].map((v, k) => (
+                  <p key={k} className={`text-sm tabular text-center ${k === 1 ? "font-bold" : "font-medium"}`} style={{ color: v > 0 ? "var(--danger)" : v < 0 ? "var(--success-dark)" : "var(--muted)" }}>
+                    {v > 0 ? `+${v}` : v === 0 ? "—" : v}
+                  </p>
+                ))}
+                <a
+                  href={`/overview?month=${month}&year=${year}&member=${m.id}#calendar`}
+                  title={`Show ${m.name} on calendar`}
+                  aria-label={`Show ${m.name} on calendar`}
+                  className="flex items-center justify-center w-7 h-7 rounded-lg justify-self-end"
+                  style={{ background: focusMember?.id === m.id ? "var(--accent-solid)" : "var(--muted-bg)", color: focusMember?.id === m.id ? "#fff" : "var(--muted)" }}
+                >
+                  <CalendarSearch className="w-3.5 h-3.5" />
+                </a>
               </div>
             )
           })}
         </div>
 
-        <p className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: "var(--muted)" }}>Calendar</p>
+        <p id="calendar" className="text-xs font-semibold uppercase tracking-wide mb-2 scroll-mt-4" style={{ color: "var(--muted)" }}>Calendar</p>
         <CalendarHeatmap
+          key={focusMember?.id ?? "all"}
+          focus={focusMember ? { memberId: focusMember.id, name: focusMember.name, history: focusHistory, error: focusError, resetHref } : undefined}
           year={year}
           month={month}
           meId={me?.id}
@@ -168,6 +199,7 @@ export default async function OverviewPage({
             isEdited: s.originalId !== null,
           }))}
         />
+
       </div>
       <BottomNav me={meRing} />
     </div>
